@@ -1,0 +1,105 @@
+# UnRAID release endpoints — verified 2026-08-03
+#
+# Everything below was probed live. Status codes and sizes are what the host
+# actually returned, not what the docs claim. All JSON endpoints need a
+# User-Agent header; bare urllib/python-requests defaults get 403.
+#
+# Placeholders: <ver> = 7.3.2, <branch> = stable|next,
+#               <token> = per-release opaque path segment (NOT the sha256 field)
+
+
+## 1. Release discovery (start here)
+
+# Full release list, newest first. 24 stable entries as of probe.
+# Fields per entry: version, name, basefile, date, date0, url, changelog,
+#                   changelog_pretty, md5, size, sha256, plugin_url,
+#                   plugin_sha256, announce_url, tags, public, published
+https://releases.unraid.net/json                        200  ~25 KB
+https://releases.unraid.net/json?branch=next            200  (no rc published right now)
+https://releases.unraid.net/json?branch=all             200
+
+# Newest release only, thin object (no download url, no token).
+https://releases.unraid.net/os                          200  387 B
+https://releases.unraid.net/os?branch=next              200
+
+# 301, no content:
+https://releases.unraid.net/                            301
+https://releases.unraid.net/os/all                      301
+https://releases.unraid.net/os/stable                   301
+https://releases.unraid.net/os/latest                   301
+
+
+## 2. Download URLs
+
+# The `url` field from the feed. Serves the zip but IGNORES Range: a range
+# request answers 200 with the full 1.19 GB body. Unusable for partial reads.
+https://releases.unraid.net/dl/<branch>/<ver>/<token>/unRAIDServer-<ver>-x86_64.zip?utm_source=docs
+
+# Same object on the branch-subdomain mirror. HONORS Range (206). Rewrite
+# `/dl/<branch>/<rest>` to `https://<branch>.dl.unraid.net/<rest>` to get it.
+# A cold CDN edge occasionally still answers 200 — retry, do not read the body.
+https://<branch>.dl.unraid.net/<ver>/<token>/unRAIDServer-<ver>-x86_64.zip      206
+https://<branch>.dl.unraid.net/<ver>/<token>/unRAIDServer-<ver>-x86_64.md5      200  133 B
+
+# Per-release plugin manifest — same content on both hosts, 16145 B for 7.3.2.
+# Carries <!ENTITY kernel "6.18.38-Unraid">, so it answers "which kernel does
+# this release ship?" without touching the image at all.
+https://<branch>.dl.unraid.net/<ver>/<token>/unRAIDServer.plg                   200
+https://releases.unraid.net/dl/<branch>/<ver>/<token>/unRAIDServer.plg          200
+
+# Release notes.
+https://raw.githubusercontent.com/unraid/docs/main/docs/unraid-os/release-notes/<ver>.md   200
+https://docs.unraid.net/unraid-os/release-notes/<ver>/                                     200
+
+
+## 3. Dead / stale / do-not-use
+
+# STALE. Still advertises 7.0.1 (2025-02-25). This is the file copied into
+# unRAIDServer.plg in this directory. Do not poll it for "latest".
+https://stable.dl.unraid.net/unRAIDServer.plg                                  200  (7.0.1)
+
+# 404 — no `next`/`preview` release published at probe time.
+https://next.dl.unraid.net/unRAIDServer.plg                                    404
+https://preview.dl.unraid.net/unRAIDServer.plg                                 404
+
+# 404 — the feed's `sha256` field is NOT the URL path segment. Only `<token>`
+# taken from the feed's `url` field resolves.
+https://stable.dl.unraid.net/<ver>/<sha256>/unRAIDServer-<ver>-x86_64.zip      404
+
+# 403 — legacy DigitalOcean Space referenced by DEVELOPMENT.md, now closed.
+https://unraid-dl.sfo2.cdn.digitaloceanspaces.com/stable/unRAIDServer-<ver>-x86_64.zip   403
+
+# NXDOMAIN.
+https://dl.unraid.net/...
+
+
+## 4. Worked example — 7.3.2 (2026-07-08, kernel 6.18.38-Unraid)
+
+version  7.3.2
+token    cce9ffc6d2278430ab0029c5b4d66135fa2e9dd2728fc3365cdffa485ebcd713
+sha256   9ecf63726f69b8b11706e87bbcbfbea8ac8863bfed0867a1f9dcc272dee21420   (feed field; NOT a URL segment)
+md5      5471d2b8d2242614c4392837ee1c31fa
+size     1188539035
+
+https://stable.dl.unraid.net/7.3.2/cce9ffc6d2278430ab0029c5b4d66135fa2e9dd2728fc3365cdffa485ebcd713/unRAIDServer-7.3.2-x86_64.zip
+
+
+## 5. What is inside the zip (why the Range mirror matters)
+
+Every bz* member is STORED (zip method 0) for releases 7.0.0 and newer, so the
+squashfs inside is directly addressable by byte offset. 6.12.x and older store
+bzfirmware DEFLATED (method 8) — no random access, full download required.
+
+GPL kernel-driver drop location moved between release lines:
+
+  7.3.x   bzmodules :/src/linux-<kver>-Unraid/   squashfs zstd,  file named `config`
+  7.0-7.2 bzfirmware:/src/linux-<kver>-Unraid/   squashfs xz,    file named `.config`
+
+Contents (7.3.2): COPYING, System.map, config, acs_override.patch,
+drivers_drm_edid.patch, drivers_md_Kconfig.patch, drivers_md_Makefile.patch,
+drivers_nvme_quirks.patch, drivers_scsi_mvsas_rr_2782.patch,
+drivers_thunderbolt_host_reset.patch, drivers_uas_seagate.patch,
+mozart_395S.patch, raid6_choose_xor.patch, drivers/md/{md_unraid.c,md_unraid.h,unraid.c}
+
+Cost of reading the seven files NonRAID vendors, over Range:
+  150,552 bytes in 15 requests — 0.013% of the 1.19 GB zip.
